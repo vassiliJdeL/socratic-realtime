@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chatbot Socratique</title>
+  <style>
+    body { font: 16px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; }
+    .wrap { max-width: 760px; margin: 0 auto; }
+    .row  { display:flex; gap:.6rem; margin:.4rem 0; }
+    .me   { justify-content:flex-end; }
+    .msg  { padding:.6rem .8rem; border-radius:12px; max-width:80%; white-space:pre-wrap; }
+    .me .msg { background:#e8f0ff; }
+    .bot .msg { background:#f4f4f4; }
+    .controls { display:flex; gap:.6rem; margin:12px 0; }
+    textarea { flex:1; min-height:60px; padding:.6rem; border-radius:10px; border:1px solid #ccc; }
+    select,button { padding:.5rem .75rem; border-radius:10px; border:1px solid #ccc; }
+    button { background:black; color:white; border:none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>💬 Chatbot socratique</h1>
+
+    <div class="controls">
+      <select id="lang">
+        <option value="fr">Français</option>
+        <option value="en">English</option>
+      </select>
+      <textarea id="input" placeholder="Écris ton message… / Type your message…"></textarea>
+      <button id="send">Envoyer</button>
+    </div>
+
+    <div id="thread" aria-live="polite"></div>
+  </div>
+
+  <script>
+    const CHAT_URL = './chat';              // same-origin endpoint
+    const thread   = document.getElementById('thread');
+    const input    = document.getElementById('input');
+    const langSel  = document.getElementById('lang');
+    const sendBtn  = document.getElementById('send');
+
+    function addBubble(text, who) {
+      const row = document.createElement('div');
+      row.className = 'row ' + (who === 'me' ? 'me' : 'bot');
+      const b = document.createElement('div');
+      b.className = 'msg';
+      b.textContent = text;
+      row.appendChild(b);
+      thread.appendChild(row);
+      thread.scrollTop = thread.scrollHeight;
+      return b;
+    }
+
+    // Minimal SSE parser for fetch() streaming
+    async function* sseLines(stream) {
+      const reader = stream.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let parts = buffer.split('\n\n');
+        buffer = parts.pop() || '';
+        for (const part of parts) yield part;
+      }
+      if (buffer) yield buffer;
+    }
+
+    async function send() {
+      const text = input.value.trim();
+      if (!text) return;
+
+      // user bubble
+      addBubble(text, 'me');
+      input.value = '';
+
+      // bot bubble (will be filled progressively)
+      const botBubble = addBubble('…', 'bot');
+
+      try {
+        const res = await fetch(CHAT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: text, lang: langSel.value })
+        });
+
+        if (!res.ok || !res.body) {
+          botBubble.textContent = (langSel.value === 'en')
+            ? 'Error calling the service.'
+            : "Erreur d'appel au service.";
+          return;
+        }
+
+        botBubble.textContent = ''; // clear spinner
+
+        for await (const block of sseLines(res.body)) {
+          // each block may contain lines like:
+          // event: token
+          // data: {"text":"..."}
+          const lines = block.split('\n');
+          const ev = (lines.find(l => l.startsWith('event:')) || '').replace('event:','').trim();
+          const dataLine = (lines.find(l => l.startsWith('data:')) || 'data: {}').slice(5).trim();
+
+          if (ev === 'token') {
+            try {
+              const { text } = JSON.parse(dataLine);
+              if (text) botBubble.textContent += text;
+              thread.scrollTop = thread.scrollHeight;
+            } catch {}
+          } else if (ev === 'error') {
+            botBubble.textContent += '\n' + (langSel.value === 'en' ? '[Error]' : '[Erreur]');
+          } else if (ev === 'done') {
+            // finished
+          }
+        }
+      } catch (e) {
+        botBubble.textContent = (langSel.value === 'en') ? 'Network error.' : 'Erreur réseau.';
+        console.error(e);
+      }
+    }
+
+    sendBtn.addEventListener('click', send);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    });
+  </script>
+</body>
+</html>
